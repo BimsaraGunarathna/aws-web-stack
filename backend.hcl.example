@@ -1,0 +1,11 @@
+# Copy to backend.hcl, edit, then run:
+#   terraform init -backend-config=backend.hcl
+#
+# backend.hcl is gitignored so the per-deployment bucket name stays out of VCS.
+#
+# `region` MUST match the bucket's actual region exactly -- a mismatch causes a
+# 301 redirect on every S3 operation. The bucket is created by ./bootstrap in
+# the region you pass to that step.
+
+bucket = "aws-ha-web-stack-tfstate-<unique-suffix>"
+region = "us-east-1"

@@ -31,5 +31,8 @@ CLAUDE.md
 .env
 .env.*
 
+# Per-deployment backend config (copy of backend.hcl.example)
+backend.hcl
+
 # Validation / test artifacts
 *.log

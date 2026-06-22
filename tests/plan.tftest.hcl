@@ -8,7 +8,7 @@
 mock_provider "aws" {
   mock_data "aws_availability_zones" {
     defaults = {
-      names = ["eu-central-1a", "eu-central-1b", "eu-central-1c"]
+      names = ["us-east-1a", "us-east-1b", "us-east-1c"]
     }
   }
   mock_data "aws_ami" {
@@ -18,7 +18,7 @@ mock_provider "aws" {
   }
   mock_data "aws_region" {
     defaults = {
-      name = "eu-central-1"
+      name = "us-east-1"
     }
   }
 }
@@ -94,7 +94,7 @@ run "https_mode_adds_443_and_redirects_80" {
 
   variables {
     enable_https        = true
-    acm_certificate_arn = "arn:aws:acm:eu-central-1:123456789012:certificate/0mockmockmock"
+    acm_certificate_arn = "arn:aws:acm:us-east-1:123456789012:certificate/0mockmockmock"
   }
 
   assert {
