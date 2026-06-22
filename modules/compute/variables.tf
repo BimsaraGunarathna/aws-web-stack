@@ -136,6 +136,31 @@ variable "alb_5xx_alarm_threshold" {
   default     = 5
 }
 
+variable "db_host" {
+  description = "Database hostname (no port) used by the user-data verification script."
+  type        = string
+}
+
+variable "db_port" {
+  description = "Database port."
+  type        = number
+}
+
+variable "db_name" {
+  description = "Initial database name to connect to during verification."
+  type        = string
+}
+
+variable "db_secret_arn" {
+  description = "ARN of the Secrets Manager secret holding the DB master credentials (JSON {username, password})."
+  type        = string
+}
+
+variable "db_kms_key_arn" {
+  description = "ARN of the KMS key encrypting the DB credentials secret."
+  type        = string
+}
+
 variable "tags" {
   description = "Common tags."
   type        = map(string)

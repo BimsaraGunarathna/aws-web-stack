@@ -9,9 +9,18 @@ Traffic flows strictly `internet → ALB → instances → DB`. Each SG accepts
 traffic *only* from the tier in front of it (never from a CIDR). Instances and
 RDS have no public IPs; outbound goes via a NAT gateway.
 
-Modules: `modules/{network,security,compute,database}` — VPC + subnets + NAT;
-three tiered SGs; ALB + ASG + launch template + scaling + CloudWatch
-alarm/dashboard; RDS + KMS + Secrets-Manager-stored password.
+Instances retrieve the RDS username + password from Secrets Manager using
+their instance role, over **Interface VPC endpoints** for Secrets Manager and
+KMS — credential fetches never leave the VPC. The instance role grants exactly
+`secretsmanager:GetSecretValue` on the one secret and `kms:Decrypt` on the one
+KMS key, gated by `kms:ViaService = secretsmanager.<region>.amazonaws.com`.
+
+Modules: `modules/{network,security,compute,database,endpoints}` — VPC +
+subnets + NAT; four tiered SGs (ALB, instance, DB, VPC endpoints); ALB + ASG +
+launch template + scaling + CloudWatch alarm/dashboard; RDS + KMS +
+Secrets-Manager-stored `{username, password}` JSON; private Interface
+endpoints for Secrets Manager and KMS with resource policies scoped to the
+specific secret/key ARNs.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for full component and network-topology
 diagrams.
@@ -77,8 +86,12 @@ RDS takes several minutes. When apply finishes:
 terraform output load_balancer_url
 ```
 
-Refreshing the page shows the serving instance ID and AZ, so you can see the
-ALB rotate between instances.
+The landing page shows the serving instance ID + AZ **and** the RDS
+connectivity status — a green `connected` badge with the `PostgreSQL 16.x …`
+server string confirms that the instance fetched credentials from Secrets
+Manager (over the private VPC endpoint) and successfully ran `SELECT
+version()` against the database. Refreshing rotates between instances; both
+should report `connected`.
 
 ### 5. Tear down
 
@@ -118,18 +131,3 @@ terraform apply -var-file=environments/prod.tfvars
 | `db_backup_retention_period` | `0` | Backup days (raise for prod) |
 | `db_performance_insights_enabled` | `false` | Perf Insights (enable for prod) |
 
-## Cost
-
-Not free-tier. NAT gateway, ALB, and RDS bill hourly — destroy when done.
-
-## Production hardening
-
-Documented demo trade-offs to flip before production:
-
-- One NAT per AZ (currently single-AZ).
-- RDS: `db_multi_az = true`, `db_skip_final_snapshot = false`,
-  `db_backup_retention_period >= 7`, `db_performance_insights_enabled = true`.
-- Lock down the state bucket policy and split state per environment.
-
-trivy/checkov findings that match these trade-offs are listed with rationale
-in `.checkov.yaml` / `.trivyignore`.

@@ -26,6 +26,34 @@ resource "aws_iam_role_policy_attachment" "cloudwatch" {
   policy_arn = "arn:aws:iam::aws:policy/CloudWatchAgentServerPolicy"
 }
 
+# Least-privilege access to the DB credentials secret. The role can read this
+# one secret and decrypt this one KMS key, only via Secrets Manager.
+resource "aws_iam_role_policy" "db_secret_read" {
+  name = "${var.project_name}-db-secret-read"
+  role = aws_iam_role.instance.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = "secretsmanager:GetSecretValue"
+        Resource = var.db_secret_arn
+      },
+      {
+        Effect   = "Allow"
+        Action   = "kms:Decrypt"
+        Resource = var.db_kms_key_arn
+        Condition = {
+          StringEquals = {
+            "kms:ViaService" = "secretsmanager.${data.aws_region.current.name}.amazonaws.com"
+          }
+        }
+      }
+    ]
+  })
+}
+
 resource "aws_iam_instance_profile" "instance" {
   name = "${var.project_name}-instance-profile"
   role = aws_iam_role.instance.name
@@ -137,7 +165,13 @@ resource "aws_launch_template" "this" {
   name_prefix   = "${var.project_name}-lt-"
   image_id      = data.aws_ami.al2023.id
   instance_type = var.instance_type
-  user_data     = base64encode(file("${path.module}/user_data.sh"))
+  user_data = base64encode(templatefile("${path.module}/user_data.sh.tftpl", {
+    aws_region    = data.aws_region.current.name
+    db_secret_arn = var.db_secret_arn
+    db_host       = var.db_host
+    db_port       = var.db_port
+    db_name       = var.db_name
+  }))
   iam_instance_profile {
     name = aws_iam_instance_profile.instance.name
   }

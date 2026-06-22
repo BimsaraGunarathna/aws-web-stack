@@ -13,6 +13,11 @@ output "database_sg_id" {
   value       = aws_security_group.database.id
 }
 
+output "vpc_endpoints_sg_id" {
+  description = "Security group ID for the Interface VPC endpoints (Secrets Manager, KMS)."
+  value       = aws_security_group.vpc_endpoints.id
+}
+
 # Test-support outputs exposing the underlying security group resources.
 output "alb_security_group" {
   description = "ALB security group resource."

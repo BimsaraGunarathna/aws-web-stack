@@ -153,3 +153,14 @@ variable "db_performance_insights_enabled" {
   type        = bool
   default     = false
 }
+
+variable "db_secret_recovery_window_days" {
+  description = "Recovery window for the DB password secret. Set to 0 in dev so `terraform destroy` frees the secret name immediately; keep >= 7 in prod."
+  type        = number
+  default     = 7
+
+  validation {
+    condition     = var.db_secret_recovery_window_days == 0 || (var.db_secret_recovery_window_days >= 7 && var.db_secret_recovery_window_days <= 30)
+    error_message = "db_secret_recovery_window_days must be 0 or between 7 and 30 (AWS Secrets Manager constraint)."
+  }
+}

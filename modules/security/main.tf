@@ -85,6 +85,17 @@ resource "aws_security_group" "instance" {
     cidr_blocks = ["0.0.0.0/0"]
   }
 
+  # DB egress is scoped to the VPC CIDR rather than the DB SG to avoid a
+  # circular reference with the inline-rule style used here. The DB SG's
+  # ingress (db port from instance SG only) still enforces the real boundary.
+  egress {
+    description = "DB port to RDS inside the VPC"
+    from_port   = var.db_port
+    to_port     = var.db_port
+    protocol    = "tcp"
+    cidr_blocks = [var.vpc_cidr]
+  }
+
   tags = merge(var.tags, { Name = "${var.project_name}-instance-sg" })
 }
 
@@ -112,4 +123,22 @@ resource "aws_security_group" "database" {
   }
 
   tags = merge(var.tags, { Name = "${var.project_name}-db-sg" })
+}
+
+# Tier 4: Interface VPC endpoints (Secrets Manager, KMS). Only accept HTTPS
+# from the app instances so credential fetches never leave the VPC.
+resource "aws_security_group" "vpc_endpoints" {
+  name        = "${var.project_name}-vpce-sg"
+  description = "Allow HTTPS from app instances to Interface VPC endpoints."
+  vpc_id      = var.vpc_id
+
+  ingress {
+    description     = "HTTPS from app instances only"
+    from_port       = 443
+    to_port         = 443
+    protocol        = "tcp"
+    security_groups = [aws_security_group.instance.id]
+  }
+
+  tags = merge(var.tags, { Name = "${var.project_name}-vpce-sg" })
 }

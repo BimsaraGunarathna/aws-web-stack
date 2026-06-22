@@ -18,6 +18,16 @@ output "db_name" {
   value       = aws_db_instance.this.db_name
 }
 
+output "db_secret_arn" {
+  description = "ARN of the Secrets Manager secret holding the DB master credentials."
+  value       = aws_secretsmanager_secret.db.arn
+}
+
+output "db_kms_key_arn" {
+  description = "ARN of the KMS key encrypting the DB password secret."
+  value       = aws_kms_key.db.arn
+}
+
 # Test-support output exposing the underlying DB instance resource.
 output "db_instance" {
   description = "RDS instance resource."

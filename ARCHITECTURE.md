@@ -20,14 +20,16 @@ flowchart TB
       end
 
       rds[("RDS PostgreSQL<br/>:5432 · encrypted<br/>(db-sg)")]
+      vpce_sm["VPCE: Secrets Manager<br/>(vpce-sg)"]
+      vpce_kms["VPCE: KMS<br/>(vpce-sg)"]
       nat["NAT Gateway"]
       igw["Internet Gateway"]
     end
 
-    sm[["Secrets Manager<br/>DB master password"]]
+    sm[["Secrets Manager<br/>DB creds JSON<br/>{username, password}"]]
     kms[["KMS keys<br/>flow-logs · db"]]
     cw["CloudWatch<br/>dashboard · 5xx alarm · flow logs"]
-    iam(("IAM role<br/>SSM + CW agent"))
+    iam(("IAM role<br/>SSM + CW agent<br/>+ scoped secret/KMS"))
   end
 
   s3[("S3<br/>remote state + .tflock")]
@@ -35,8 +37,9 @@ flowchart TB
   user -->|":80"| igw --> alb
   alb --> tg --> ec2a & ec2b
   ec2a & ec2b -->|":5432"| rds
+  ec2a & ec2b -->|":443 GetSecretValue"| vpce_sm --> sm
+  ec2a & ec2b -->|":443 Decrypt"| vpce_kms --> kms
   ec2a & ec2b -.->|outbound| nat --> igw
-  rds <-.->|password| sm
   sm <-.-> kms
   rds <-.-> kms
   ec2a & ec2b -.-> cw
@@ -46,19 +49,45 @@ flowchart TB
 ```
 
 **Modules** map onto this as: `network` (VPC, subnets, IGW, NAT, flow logs),
-`security` (the three SGs), `compute` (ALB, target group, launch template, ASG,
-scaling policy, CW dashboard/alarm, instance IAM role), `database` (RDS, KMS,
-Secrets Manager).
+`security` (the four SGs — ALB, instance, DB, VPC endpoints), `compute` (ALB,
+target group, launch template, ASG, scaling policy, CW dashboard/alarm,
+instance IAM role + scoped DB-secret/KMS policy), `database` (RDS, KMS,
+Secrets Manager), `endpoints` (Interface VPC endpoints for Secrets Manager and
+KMS with resource policies scoped to the specific secret/key ARN).
 
 **Security chain** — each tier accepts traffic only from the tier in front of
-it; no CIDRs in instance/DB ingress:
+it; no CIDRs in instance/DB/VPCE ingress:
 
 ```mermaid
 flowchart LR
   internet[Internet<br/>0.0.0.0/0] -->|":80"| albsg[alb-sg]
   albsg -->|"sg-ref :80"| instsg[instance-sg]
   instsg -->|"sg-ref :5432"| dbsg[db-sg]
+  instsg -->|"sg-ref :443"| vpcesg[vpce-sg]
 ```
+
+**Credential flow** — EC2 fetches the RDS username/password without ever
+leaving the VPC. Four independent layers gate the path:
+
+```mermaid
+flowchart LR
+  ec2[EC2 instance role] -->|"GetSecretValue"| vpce[Secrets Manager VPCE]
+  vpce -->|"resource policy:<br/>only this secret ARN"| sm[Secrets Manager]
+  sm -->|"kms:Decrypt via<br/>kms:ViaService"| kmsk[Customer KMS key]
+  ec2 -.->|"IAM: scoped to one<br/>secret + one key"| vpce
+```
+
+1. **SG** — only the instance SG can reach the endpoint on :443.
+2. **IAM** — the role allows `GetSecretValue` on one ARN and `kms:Decrypt` on
+   one key, gated by `kms:ViaService = secretsmanager.<region>.amazonaws.com`.
+3. **Endpoint resource policy** — even if a broader IAM permission existed
+   elsewhere, this VPC's endpoint refuses calls to other secrets/keys.
+4. **KMS key policy** — delegates to IAM; the gated `kms:Decrypt` is the only
+   path in.
+
+The secret stores `{"username": "...", "password": "..."}` JSON, matching the
+format expected by AWS-managed PostgreSQL rotation Lambdas (rotation itself is
+not enabled in this stack but can be added without restructuring).
 
 ## Network topology
 

@@ -1,0 +1,173 @@
+#!/bin/bash
+# Boot-time bootstrap:
+#   1. install nginx + psql client + jq (retried on transient mirror failures)
+#   2. publish a "bootstrapping" placeholder page BEFORE starting nginx, so
+#      the ALB health check never falls back to the default welcome page
+#   3. fetch DB credentials from Secrets Manager via the instance role
+#   4. probe the DB with SELECT version() to confirm end-to-end connectivity
+#   5. overwrite the placeholder with the final status page
+#
+# Safety: the password lives only in shell variables; it is never echoed,
+# logged, or written to disk. cloud-init-output.log is safe to share.
+set -uo pipefail
+
+log() { echo "[$(date -Is)] $*"; }
+
+# retry MAX SLEEP CMD... — run CMD up to MAX times, sleeping SLEEP between attempts.
+retry() {
+  local max="$1" sleep_s="$2"; shift 2
+  local n=1
+  while true; do
+    if "$@"; then return 0; fi
+    if [ "$n" -ge "$max" ]; then
+      log "retry: giving up after $n attempts: $*" >&2
+      return 1
+    fi
+    log "retry: attempt $n failed, sleeping $${sleep_s}s: $*" >&2
+    sleep "$sleep_s"
+    n=$((n+1))
+  done
+}
+
+log "bootstrap starting"
+
+retry 5 10 dnf install -y nginx jq postgresql15
+
+# Placeholder page — published before nginx starts so the target group health
+# check (path "/") never sees the default nginx welcome page during bootstrap.
+mkdir -p /usr/share/nginx/html
+cat > /usr/share/nginx/html/index.html <<'HTML'
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
+<title>AWS HA Web Stack — bootstrapping</title>
+<meta http-equiv="refresh" content="5">
+<style>body{font-family:system-ui,sans-serif;background:#0f1115;color:#e6e6e6;
+display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0}</style>
+</head><body><p>Bootstrapping — this page will refresh.</p></body></html>
+HTML
+
+systemctl enable --now nginx
+
+# IMDSv2 (token-based) — retried with short timeouts so a cold IMDS never hangs us.
+TOKEN=""
+for _ in 1 2 3 4 5; do
+  if TOKEN=$(curl -sSf --max-time 5 -X PUT \
+        "http://169.254.169.254/latest/api/token" \
+        -H "X-aws-ec2-metadata-token-ttl-seconds: 300"); then
+    break
+  fi
+  TOKEN=""
+  sleep 2
+done
+
+INSTANCE_ID=$(curl -sSf --max-time 5 \
+  -H "X-aws-ec2-metadata-token: $TOKEN" \
+  http://169.254.169.254/latest/meta-data/instance-id || echo "unknown")
+AZ=$(curl -sSf --max-time 5 \
+  -H "X-aws-ec2-metadata-token: $TOKEN" \
+  http://169.254.169.254/latest/meta-data/placement/availability-zone || echo "unknown")
+
+DB_STATUS="failed"
+DB_VERSION="unavailable"
+DB_USER="unknown"
+DB_DETAIL=""
+
+# Secrets Manager fetch — retried, with capped CLI timeouts. Covers transient
+# VPC-endpoint glitches and the race where the secret version isn't published yet.
+SECRET_ERR=$(mktemp)
+SECRET_JSON=""
+for _ in 1 2 3 4 5; do
+  if SECRET_JSON=$(aws secretsmanager get-secret-value \
+        --secret-id "${db_secret_arn}" \
+        --region "${aws_region}" \
+        --cli-connect-timeout 5 --cli-read-timeout 10 \
+        --query SecretString --output text 2>"$SECRET_ERR"); then
+    break
+  fi
+  SECRET_JSON=""
+  sleep 5
+done
+
+if [ -n "$SECRET_JSON" ]; then
+  DB_USER=$(jq -r '.username // empty' <<<"$SECRET_JSON")
+  DB_PASS=$(jq -r '.password // empty' <<<"$SECRET_JSON")
+  unset SECRET_JSON
+
+  if [ -n "$DB_USER" ] && [ -n "$DB_PASS" ]; then
+    if ! command -v psql >/dev/null 2>&1; then
+      DB_DETAIL="psql client not installed (dnf install postgresql15 failed)"
+    else
+      PROBE_ERR=$(mktemp)
+      # Retry the probe a few times to absorb a slow RDS warm-up / transient blip.
+      for _ in 1 2 3; do
+        if VERSION_OUT=$(PGCONNECT_TIMEOUT=5 PGPASSWORD="$DB_PASS" psql \
+              -h "${db_host}" -p "${db_port}" -U "$DB_USER" -d "${db_name}" \
+              -tAc 'SELECT version();' 2>"$PROBE_ERR"); then
+          DB_STATUS="connected"
+          DB_VERSION=$(echo "$VERSION_OUT" | head -n1)
+          break
+        fi
+        sleep 3
+      done
+      if [ "$DB_STATUS" != "connected" ]; then
+        # First non-empty stderr line, capped, HTML-escaped for safe rendering.
+        DB_DETAIL=$(tr -d '\r' <"$PROBE_ERR" | grep -m1 . | head -c 200 \
+          | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g')
+        DB_DETAIL="psql probe failed: $${DB_DETAIL:-no stderr}"
+      fi
+      rm -f "$PROBE_ERR"
+    fi
+  else
+    DB_DETAIL="secret missing username/password fields"
+  fi
+  unset DB_PASS
+else
+  ERR_LINE=$(tr -d '\r' <"$SECRET_ERR" | grep -m1 . | head -c 200 \
+    | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g')
+  DB_DETAIL="could not read secret: $${ERR_LINE:-unknown error}"
+fi
+rm -f "$SECRET_ERR"
+
+if [ "$DB_STATUS" = "connected" ]; then
+  STATUS_CLASS="ok"
+else
+  STATUS_CLASS="bad"
+fi
+
+cat > /usr/share/nginx/html/index.html <<HTML
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>AWS HA Web Stack</title>
+<style>
+  body{font-family:system-ui,sans-serif;background:#0f1115;color:#e6e6e6;
+       display:flex;min-height:100vh;align-items:center;justify-content:center;margin:0}
+  .card{max-width:42rem;padding:2rem 3rem;border:1px solid #2a2f3a;border-radius:12px}
+  h1{margin:0 0 .5rem} h2{margin-top:1.5rem;font-size:1.1rem;color:#9ca3af}
+  code{color:#7dd3fc} dl{display:grid;grid-template-columns:max-content 1fr;gap:.25rem 1rem;margin:0}
+  dt{color:#9ca3af} .ok{color:#34d399;font-weight:600} .bad{color:#f87171;font-weight:600}
+</style></head>
+<body><div class="card">
+  <h1>Scalable Web App</h1>
+  <p>Served by <code>$INSTANCE_ID</code> in <code>$AZ</code>.</p>
+
+  <h2>RDS connectivity</h2>
+  <dl>
+    <dt>Status</dt><dd class="$STATUS_CLASS">$DB_STATUS</dd>
+    <dt>Host</dt><dd><code>${db_host}:${db_port}</code></dd>
+    <dt>Database</dt><dd><code>${db_name}</code></dd>
+    <dt>User</dt><dd><code>$DB_USER</code></dd>
+    <dt>Server</dt><dd><code>$DB_VERSION</code></dd>
+HTML
+
+if [ -n "$DB_DETAIL" ]; then
+  cat >> /usr/share/nginx/html/index.html <<HTML
+    <dt>Detail</dt><dd>$DB_DETAIL</dd>
+HTML
+fi
+
+cat >> /usr/share/nginx/html/index.html <<'HTML'
+  </dl>
+  <p style="margin-top:1.5rem;color:#9ca3af">Refresh to see the load balancer rotate instances.</p>
+</div></body></html>
+HTML
+
+log "bootstrap done (status=$DB_STATUS)"
