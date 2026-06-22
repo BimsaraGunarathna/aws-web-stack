@@ -1,0 +1,19 @@
+# Copy to terraform.tfvars and adjust. Never commit secrets.
+# The DB password is generated automatically and stored in AWS Secrets Manager.
+
+aws_region          = "eu-central-1"
+project_name        = "aws-ha-web-stack"
+environment         = "dev"
+instance_type       = "t3.micro"
+min_size            = 2
+max_size            = 4
+desired_capacity    = 2
+db_engine           = "postgres"
+db_name             = "appdb"
+db_username         = "appadmin"
+
+# HTTPS is opt-in. Leave enable_https = false (default) to serve plain HTTP on :80
+# with no certificate. To serve HTTPS, set enable_https = true and supply an ACM
+# certificate ARN for the ALB's domain:
+# enable_https        = true
+# acm_certificate_arn = "arn:aws:acm:eu-central-1:123456789012:certificate/CHANGE-ME"

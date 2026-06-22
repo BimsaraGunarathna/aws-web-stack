@@ -1,0 +1,14 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "TerraformStateAndLock",
+      "Effect": "Allow",
+      "Action": "s3:*",
+      "Resource": [
+        "arn:aws:s3:::aws-ha-web-stack-tfstate-*",
+        "arn:aws:s3:::aws-ha-web-stack-tfstate-*/*"
+      ]
+    }
+  ]
+}
